@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     VAD_ECHO_GUARD_MS: int = 200
 
     FISH_AUDIO_API_KEY: str = Field(default="", validation_alias=AliasChoices("FISH_AUDIO_API_KEY", "FISH_AUDIO"))
-    FISH_AUDIO_MODEL: str = "s2.1-pro-free"
+    FISH_AUDIO_MODEL: str = "s3-pro-free"
     FISH_AUDIO_USD_PER_MILLION_UTF8_BYTES: float = Field(default=0.0, ge=0)
     FISH_AUDIO_BASE_URL: str = "https://api.fish.audio"
     REPLY_MAX_TOKENS: int = Field(default=160, ge=40, le=1000)
@@ -69,6 +69,9 @@ class Settings(BaseSettings):
     BACKEND_API_URL: str = "http://127.0.0.1:8081/api"
     INTERNAL_SERVICE_KEY: str = "pv-internal-key-9988"
     INFERENCE_ACCESS_KEY: str = ""
+    GOOGLE_DESKTOP_CLIENT_ID: str = ""
+    GOOGLE_DESKTOP_CLIENT_SECRET: str = ""
+    GOOGLE_CLIENT_ID: str = ""
     CORS_ORIGINS: str = "http://localhost:1420,http://127.0.0.1:1420,tauri://localhost,http://tauri.localhost,https://tauri.localhost"
     AUDIO_SAMPLE_RATE: int = 16000
     AUDIO_CHANNELS: int = 1

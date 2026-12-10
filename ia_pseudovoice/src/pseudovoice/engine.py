@@ -52,8 +52,8 @@ class InferenceEngine:
         norm = np.linalg.norm(vector)
         return (vector / norm if norm else vector).tolist()
 
-    def transcribe(self, audio_bytes: bytes, sample_rate: int = 16000) -> str:
-        return self.transcribe_result(audio_bytes, sample_rate=sample_rate).text
+    def transcribe(self, audio_bytes: bytes, sample_rate: int = 16000, prompt: str = "") -> str:
+        return self.transcribe_result(audio_bytes, prompt=prompt, sample_rate=sample_rate).text
 
     def transcribe_result(self, audio_bytes: bytes, prompt: str = "", sample_rate: int = 16000):
         from .speech_recognition import RecognitionResult

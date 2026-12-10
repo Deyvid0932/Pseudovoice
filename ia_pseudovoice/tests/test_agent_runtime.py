@@ -83,6 +83,16 @@ class AgentRuntimeSafetyTests(unittest.TestCase):
                  "allowRead": True, "allowPublicNavigation": True, "allowAuthenticatedNavigation": False}
         self.assertEqual([tool.name for tool in runtime._allowed_tools(listed, prefs)], ["browser_fill_form"])
 
+    def test_form_and_upload_permissions_do_not_require_unrelated_modifications(self):
+        runtime = AgentRuntime()
+        listed = [SimpleNamespace(name=name) for name in
+                  ("browser_fill_form", "browser_type", "browser_file_upload", "browser_click")]
+        prefs = {"allowFormFill": True, "allowUploads": True, "allowModifications": False}
+        self.assertEqual([tool.name for tool in runtime._allowed_tools(listed, prefs)],
+                         ["browser_fill_form", "browser_type", "browser_file_upload"])
+        prefs.update(allowFormFill=False, allowUploads=False, allowModifications=True)
+        self.assertEqual([tool.name for tool in runtime._allowed_tools(listed, prefs)], ["browser_click"])
+
     def test_authenticated_navigation_still_requires_public_https(self):
         runtime = AgentRuntime()
         prefs = {"allowPublicNavigation": False, "allowAuthenticatedNavigation": True, "allowRead": True}
@@ -92,6 +102,31 @@ class AgentRuntimeSafetyTests(unittest.TestCase):
 
 
 class AgentRuntimeMcpTests(unittest.IsolatedAsyncioTestCase):
+    async def test_disconnected_mcp_has_explicit_unavailable_capabilities(self):
+        transport = AsyncMock()
+        transport.__aenter__.side_effect = ConnectionError("offline")
+        with patch("pseudovoice.agent_runtime.streamable_http_client", return_value=transport):
+            result = await AgentRuntime().browser_capabilities()
+        self.assertFalse(result["connected"])
+        self.assertFalse(result["downloads"])
+        self.assertIn("Inicia el servidor MCP", result["message"])
+
+    async def test_connected_capabilities_reflect_the_actual_catalog(self):
+        transport = AsyncMock()
+        transport.__aenter__.return_value = (object(), object())
+        session = AsyncMock()
+        session.__aenter__.return_value = session
+        session.list_tools.return_value = ListToolsResult(tools=[Tool.model_validate({
+            "name": "browser_snapshot", "inputSchema": {"type": "object"},
+        })])
+        with patch("pseudovoice.agent_runtime.streamable_http_client", return_value=transport), \
+             patch("pseudovoice.agent_runtime.ClientSession", return_value=session):
+            result = await AgentRuntime().browser_capabilities()
+        self.assertTrue(result["connected"])
+        self.assertTrue(result["read"])
+        self.assertFalse(result["uploads"])
+        self.assertFalse(result["downloads"])
+
     async def test_navigation_result_completes_with_real_sdk_models(self):
         await self.check_navigation()
 
@@ -101,7 +136,10 @@ class AgentRuntimeMcpTests(unittest.IsolatedAsyncioTestCase):
     async def test_revoked_auto_navigation_requests_approval(self):
         await self.check_navigation(auto=True, revoked=True)
 
-    async def check_navigation(self, auto=False, spoken=False, revoked=False):
+    async def test_permission_revoked_while_awaiting_approval_blocks_the_action(self):
+        await self.check_navigation(revoked_permission=True)
+
+    async def check_navigation(self, auto=False, spoken=False, revoked=False, revoked_permission=False):
         runtime = AgentRuntime()
         runtime._has_capacity = AsyncMock(return_value=True)
         runtime._record_step = AsyncMock()
@@ -145,6 +183,8 @@ class AgentRuntimeMcpTests(unittest.IsolatedAsyncioTestCase):
         if auto:
             prefs.update(autoApprovePublicNavigation=True, publicNavigationOrigins=["https://example.com"])
         runtime.preferences = AsyncMock(return_value={**prefs, "autoApprovePublicNavigation": auto and not revoked})
+        if revoked_permission:
+            runtime.preferences.side_effect = [prefs, {**prefs, "allowPublicNavigation": False}]
         on_result = AsyncMock(return_value=0.0002) if spoken else None
 
         with patch("pseudovoice.agent_runtime.settings", settings), \
@@ -155,6 +195,11 @@ class AgentRuntimeMcpTests(unittest.IsolatedAsyncioTestCase):
              patch("pseudovoice.server.search_conversation_memories", new=AsyncMock(return_value=[])):
             await runtime._execute(1, 2, AgentTaskStart(character_id=3, conversation_id=4, text="Abre https://example.com"), "test-token", prefs, uuid.uuid4(), on_result)
 
+        if revoked_permission:
+            mcp.call_tool.assert_not_awaited()
+            self.assertEqual(runtime._finish.await_args.args[1], "interrupted")
+            self.assertEqual(runtime._finish.await_args.args[3], "permission_revoked")
+            return
         mcp.call_tool.assert_awaited_once_with("browser_navigate", arguments={"url": "https://example.com"})
         if auto and not revoked:
             runtime._request_approval.assert_not_awaited()

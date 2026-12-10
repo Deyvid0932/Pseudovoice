@@ -20,6 +20,7 @@ from mcp.client.streamable_http import streamable_http_client
 from pydantic import BaseModel, Field
 
 from .config import settings
+from .deepseek_patch import apply_deepseek_reasoning_patch
 
 logger = logging.getLogger("pseudovoice.agent")
 BROWSER_QUEUE = asyncio.Lock()
@@ -30,6 +31,9 @@ SAFE_WRITE_TOOLS = {
     "browser_hover", "browser_press_key", "browser_select_option", "browser_type",
 }
 ALLOWED_TOOLS = SAFE_READ_TOOLS | SAFE_WRITE_TOOLS | {"browser_navigate"}
+FORM_TOOLS = {"browser_fill_form", "browser_type", "browser_select_option"}
+UPLOAD_TOOLS = {"browser_file_upload"}
+MODIFICATION_TOOLS = SAFE_WRITE_TOOLS - FORM_TOOLS - UPLOAD_TOOLS
 SECRET_FIELD = re.compile(r"password|passwd|secret|token|credit.?card|cvv|security.?code|contrase|tarjeta|clave", re.I)
 
 
@@ -124,6 +128,23 @@ class AgentRuntime:
     async def preferences(self, user_id: int) -> dict:
         return await self._backend("GET", f"/preferences/{user_id}")
 
+    async def browser_capabilities(self) -> dict:
+        try:
+            async with asyncio.timeout(6):
+                async with streamable_http_client(settings.PLAYWRIGHT_MCP_URL) as (read, write):
+                    async with ClientSession(read, write) as session:
+                        await session.initialize()
+                        listed = await session.list_tools()
+            names = {tool.name for tool in listed.tools}
+            return {"connected": True, "navigation": "browser_navigate" in names,
+                    "read": bool(names & SAFE_READ_TOOLS), "formFill": bool(names & FORM_TOOLS),
+                    "uploads": bool(names & UPLOAD_TOOLS), "modifications": bool(names & MODIFICATION_TOOLS),
+                    "downloads": False, "message": "Playwright MCP conectado."}
+        except Exception:
+            return {"connected": False, "navigation": False, "read": False, "formFill": False,
+                    "uploads": False, "modifications": False, "downloads": False,
+                    "message": "No se pudo conectar con Playwright MCP. Inicia el servidor MCP configurado en PLAYWRIGHT_MCP_URL."}
+
     async def start(self, user_id: int, request: AgentTaskStart, user_token: str, on_result=None) -> dict:
         if not self.recovery_complete and not await self.recover_after_restart():
             raise HTTPException(503, "No se pudo recuperar el estado previo del agente. Verifica que Spring esté disponible.")
@@ -134,6 +155,9 @@ class AgentRuntime:
             raise HTTPException(503, "Falta configurar DEEPSEEK_API_KEY en el servicio local.")
         if settings.DEEPSEEK_INPUT_USD_PER_MILLION_TOKENS <= 0 or settings.DEEPSEEK_OUTPUT_USD_PER_MILLION_TOKENS <= 0:
             raise HTTPException(503, "Configura tarifas de DeepSeek en el .env para aplicar el límite de costo por tarea.")
+        capabilities = await self.browser_capabilities()
+        if not capabilities["connected"]:
+            raise HTTPException(503, capabilities["message"])
         run_id = uuid.uuid4()
         created = await self._backend("POST", "/tasks", json_body={
             "userId": user_id, "characterId": request.character_id, "conversationId": request.conversation_id,
@@ -290,12 +314,12 @@ class AgentRuntime:
                         sequence += 1
                         tool_name = str(call.get("name", ""))
                         args = call.get("args") or {}
-                        current_prefs = await self.preferences(user_id) if prefs.get("autoApprovePublicNavigation") else prefs
+                        current_prefs = await self.preferences(user_id)
                         if tool_name not in {tool.name for tool in allowed} or tool_name not in ALLOWED_TOOLS:
                             raise RuntimeError("DeepSeek solicitó una herramienta fuera del catálogo seguro.")
                         action_class = classify_tool(tool_name)
                         origin = self._target_origin(tool_name, args)
-                        if not self._permission_allows(tool_name, args, current_prefs):
+                        if not current_prefs.get("enabled", True) or not self._permission_allows(tool_name, args, current_prefs):
                             await self._record_step(task_id, sequence, tool_name, action_class, origin, "skipped", "Acción bloqueada por los permisos configurados.")
                             raise RuntimeError("La acción solicitada no está habilitada en los permisos del usuario.")
                         if contains_secret_fields(args):
@@ -307,6 +331,11 @@ class AgentRuntime:
                             approved_payload = await self._await_approval(task_id, user_id, approval, action_hash)
                             if approved_payload is None: return
                             args = approved_payload
+                            current_prefs = await self.preferences(user_id)
+                            if not current_prefs.get("enabled", True) or not self._permission_allows(tool_name, args, current_prefs):
+                                await self._record_step(task_id, sequence, tool_name, action_class, origin, "skipped", "Permiso revocado antes de ejecutar la acción.")
+                                await self._finish(task_id, "interrupted", "Los permisos cambiaron; no se ejecutó la acción aprobada.", "permission_revoked")
+                                return
                         await self._record_step(task_id, sequence, tool_name, action_class, origin, "running", "Ejecutando herramienta autorizada.", action_hash)
                         try:
                             result = await mcp.call_tool(tool_name, arguments=args)
@@ -341,9 +370,9 @@ class AgentRuntime:
     def _allowed_tools(self, listed, prefs: dict):
         names = set(ALLOWED_TOOLS)
         if not prefs.get("allowRead"): names -= SAFE_READ_TOOLS
-        if not prefs.get("allowFormFill"): names -= {"browser_fill_form", "browser_type", "browser_select_option"}
-        if not prefs.get("allowUploads"): names.discard("browser_file_upload")
-        if not prefs.get("allowModifications"): names -= SAFE_WRITE_TOOLS
+        if not prefs.get("allowFormFill"): names -= FORM_TOOLS
+        if not prefs.get("allowUploads"): names -= UPLOAD_TOOLS
+        if not prefs.get("allowModifications"): names -= MODIFICATION_TOOLS
         if not prefs.get("allowPublicNavigation") and not prefs.get("allowAuthenticatedNavigation"): names.discard("browser_navigate")
         return [tool for tool in listed if tool.name in names]
 
@@ -379,12 +408,15 @@ class AgentRuntime:
         url = args.get("url", "")
         if not isinstance(url, str) or not is_public_target(url):
             return True
+        origins = prefs.get("publicNavigationOrigins", [])
+        if not origins:
+            return False
         try:
             parsed = urlparse(url)
             origin = "https://" + parsed.hostname.lower()
             if parsed.port not in (None, 443):
                 origin += f":{parsed.port}"
-            return origin not in prefs.get("publicNavigationOrigins", [])
+            return origin not in origins
         except (TypeError, ValueError):
             return True
 

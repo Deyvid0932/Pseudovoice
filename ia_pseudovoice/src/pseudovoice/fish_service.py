@@ -28,7 +28,7 @@ class FishError(RuntimeError):
 def headers() -> dict[str, str]:
     if not settings.FISH_AUDIO_API_KEY:
         raise FishError(503, "Falta FISH_AUDIO_API_KEY (o FISH_AUDIO) en el .env de la raíz.")
-    if settings.FISH_AUDIO_MODEL not in {"s2.1-pro-free", "s2.1-pro", "s2-pro", "s1"}:
+    if settings.FISH_AUDIO_MODEL not in {"s3-pro-free", "s2.1-pro-free", "s2.1-pro", "s2-pro", "s1"}:
         raise FishError(503, "FISH_AUDIO_MODEL debe indicar un modelo de pago reconocido.")
     return {"Authorization": f"Bearer {settings.FISH_AUDIO_API_KEY}", "model": settings.FISH_AUDIO_MODEL}
 
@@ -158,7 +158,7 @@ def create_voice(wav: bytes, name: str) -> dict:
 
 def synthesize(text: str, voice_id: str) -> bytes:
     response = request("POST", "/v1/tts", json={"text": text, "reference_id": valid_id(voice_id),
-                       "format": "pcm", "sample_rate": 24000, "latency": "normal"})
+                       "format": "pcm", "sample_rate": 24000, "latency": "balanced"})
     pcm = response.content
     if not pcm or len(pcm) % 2:
         raise FishError(502, "Fish devolvió audio PCM incompleto.")

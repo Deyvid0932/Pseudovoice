@@ -1,5 +1,14 @@
+import sys
+from pathlib import Path
+
 import uvicorn
-from .config import settings
+
+if __package__ in (None, ""):
+    src_dir = str(Path(__file__).resolve().parents[1])
+    if src_dir not in sys.path:
+        sys.path.insert(0, src_dir)
+
+from pseudovoice.config import settings
 
 
 def main() -> None:

@@ -29,6 +29,19 @@ class WakePhraseTests(unittest.TestCase):
         characters = [{"id": 1, "name": "Rem"}, {"id": 2, "name": "Rem García"}]
         self.assertEqual(match_wake_phrase("OYE rem garcia", "Oye", characters)["character_id"], 2)
 
+    def test_phonetic_whisper_variants_for_jarvis(self):
+        for heard in ["Oye Yarvis", "Oye Harvis", "Oye Garvis", "Oye Javis", "Olle Jarvis", "Oye Charvis, dime la hora"]:
+            result = match_wake_phrase(heard, "Oye", self.characters)
+            self.assertEqual(result["character_id"], 2, f"Expected Jarvis for {heard!r}")
+        self.assertEqual(
+            match_wake_phrase("Oye Yarvis, dime la hora", "Oye", self.characters)["remaining_text"],
+            "dime la hora",
+        )
+
+    def test_phrase_already_including_character_name_does_not_duplicate(self):
+        result = match_wake_phrase("Oye Jarvis, abre Brave", "Oye Jarvis", self.characters)
+        self.assertEqual(result, {"character_id": 2, "remaining_text": "abre Brave"})
+
 
 class WakeEndpointTests(unittest.IsolatedAsyncioTestCase):
     def body(self, pcm=b"\x00\x00" * 4800):

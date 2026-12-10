@@ -20,6 +20,18 @@ class PromptBuilderTests(unittest.TestCase):
         self.assertNotIn("PROMPT BASE DE PERSONALIDAD", prompt)
         self.assertIn("Cálida: Habla con calidez.", prompt)
 
+    def test_parse_dsml_tool_calls(self):
+        from pseudovoice.server import parse_dsml_tool_calls
+        raw_dsml = """< | | DSML | | calls>
+< | | DSML | | invoke name="puppeteer_navigate">
+< | | DSML | | parameter name="url" string="true">https://www.utp.edu.pe/juegos-del-cambio</ | | DSML | | parameter>
+</ | | DSML | | invoke>
+</ | | DSML | | calls>"""
+        parsed = parse_dsml_tool_calls(raw_dsml)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["name"], "puppeteer_navigate")
+        self.assertEqual(parsed[0]["args"]["url"], "https://www.utp.edu.pe/juegos-del-cambio")
+
 
 if __name__ == "__main__":
     unittest.main()
